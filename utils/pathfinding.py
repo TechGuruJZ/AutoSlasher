@@ -77,6 +77,48 @@ class PolygonDrawer:
         plt.grid(True)  # Optional: Show grid  
         plt.show()
 
+def shrink_polygon_uniform(polygon_coords, distance):  
+    """  
+    Shrinks a given polygon by moving its vertices inward towards the centroid.  
+
+    :param polygon_coords: List of tuples representing the coordinates of the polygon vertices.  
+    :param distance: Distance by which to shrink the polygon.  
+    :return: A new Polygon object that is smaller by the specified distance.  
+    """  
+    # Create a polygon  
+    polygon = Polygon(polygon_coords)  
+    
+    # Compute the centroid of the polygon  
+    centroid = polygon.centroid  
+    cx, cy = centroid.x, centroid.y  
+    
+    # Create list for new coordinates  
+    new_coords = []  
+
+    for x, y in polygon.exterior.coords[:-1]:  # Skip the closing coordinate which is a repeat of the first  
+        # Calculate the direction vector from the centroid to the vertex  
+        direction_vector = np.array([x - cx, y - cy])  
+        # Normalize the direction vector  
+        length = np.linalg.norm(direction_vector)  
+        if length != 0:  
+            normalized_vector = direction_vector / length  
+        else:  
+            normalized_vector = direction_vector  # Avoid division by zero  
+        
+        # Move the vertex towards the centroid by the specified distance  
+        new_x = x - distance * normalized_vector[0]  
+        new_y = y - distance * normalized_vector[1]  
+        
+        new_coords.append((new_x, new_y))  
+
+    # Close the polygon by adding the first coordinate to the end  
+    new_coords.append(new_coords[0])  
+
+    # Create a new polygon with the new coordinates  
+    smaller_polygon = Polygon(new_coords)  
+    
+    return smaller_polygon  
+
 def compute_scaling_factor(polygon, reduction):  
     centroid = polygon.centroid  
     point_on_boundary = polygon.exterior.coords[0]  
@@ -85,41 +127,7 @@ def compute_scaling_factor(polygon, reduction):
     
     # The scale factor to reduce the distance by a fixed amount  
     scaling_factor = scaled_distance / original_distance  
-    return scaling_factor
-
-def animate_polygon_lines(polygon_points):  
-    # Create a polygon using the provided points  
-    polygon = Polygon(polygon_points)  
-
-    # Get the x and y coordinates of the polygon's exterior  
-    x, y = polygon.exterior.xy  
-
-    fig, ax = plt.subplots()  
-
-    # Set up the plot  
-    ax.set_xlim(min(x) - 10, max(x) + 10)  
-    ax.set_ylim(min(y) - 10, max(y) + 10)  
-    ax.set_aspect('equal')  
-
-    line, = ax.plot([], [], color='blue', linewidth=2)  
-
-    def init():  
-        line.set_data([], [])  
-        return line,  
-
-    def update(frame):  
-        current_x = list(x[:frame + 1])  
-        current_y = list(y[:frame + 1])  
-        line.set_data(current_x, current_y)  
-        return line,  
-
-    num_frames = len(x)  
-
-    ani = animation.FuncAnimation(  
-        fig, update, frames=num_frames, init_func=init, blit=True, repeat=False, interval=500  
-    )  
-
-    plt.show()
+    return scaling_factor  
 
 def create_grid(boundary, obstacles, grid_size):  
     min_x, min_y, max_x, max_y = boundary.bounds  
@@ -140,18 +148,23 @@ def create_grid(boundary, obstacles, grid_size):
     
     return grid_points  
 
-def is_visible(point1, point2, obstacles):  
+def is_visible(point1, point2, obstacles, boundary):  
     line = LineString([point1, point2])  
+    
+    if not boundary.contains(line):  
+        return False  
+    
     for obs in obstacles:  
         if line.intersects(obs):  
             return False  
+
     return True  
 
-def create_visibility_graph(grid_points, obstacles):  
+def create_visibility_graph(grid_points, obstacles, boundary):  
     G = nx.Graph()  
     for p1 in grid_points:  
         for p2 in grid_points:  
-            if p1 != p2 and is_visible(p1, p2, obstacles):  
+            if p1 != p2 and is_visible(p1, p2, obstacles, boundary):  
                 G.add_edge(p1, p2, weight=np.linalg.norm(np.array(p1) - np.array(p2)))  
     return G  
 
@@ -162,8 +175,8 @@ def find_path(graph, start, end):
     except nx.NetworkXNoPath:  
         return []  
 
-def create_coverage_path(grid_points, obstacles, grid_size):  
-    G = create_visibility_graph(grid_points, obstacles)  
+def create_coverage_path(grid_points, obstacles, boundary, grid_size):  
+    G = create_visibility_graph(grid_points, obstacles, boundary)  
     path = []  
     visited = set()  
     
@@ -185,7 +198,7 @@ def create_coverage_path(grid_points, obstacles, grid_size):
                     path.append(column_points[j])  
                 visited.add(column_points[j])  
     
-    return path  
+    return path
 
 def plot_boundary_obstacles_path(boundary, sm_boundary, obstacles, covering_path):
 
@@ -206,7 +219,8 @@ def plot_boundary_obstacles_path(boundary, sm_boundary, obstacles, covering_path
     # Plot covering path as a line connecting points  
     if covering_path:  
         path_x, path_y = zip(*covering_path)  
-        ax.plot(path_x, path_y, color='orange', linewidth=1, label='Covering Path')  
+        ax.plot(path_x, path_y, color='orange', linewidth=1, label='Covering Path')
+        # ax.plot(path_x, path_y, 'ro')
 
     # Labels and legend  
     ax.set_xlim(boundary.bounds[0] - 1, boundary.bounds[2] + 1)  
@@ -224,18 +238,16 @@ if __name__ == '__main__':
     obstacle_points_list = drawer.obstacles
 
     desired_reduction = 20 
-    # Convert points to shapely Polygons
     origin_boundary = Polygon(boundary_points) 
-    scaling_factor = compute_scaling_factor(origin_boundary, desired_reduction)  
-    boundary = scale(origin_boundary, xfact=scaling_factor, yfact=scaling_factor, origin='centroid')
+    boundary = shrink_polygon_uniform(origin_boundary, desired_reduction)
     origin_obstacles = [Polygon(pts) for pts in obstacle_points_list]
     obstacles = [Polygon(pts).buffer(desired_reduction) for pts in obstacle_points_list]  
 
-    grid_size = 20  # Adjust grid size as appropriate  
+    grid_size = 30  # Adjust grid size as appropriate  
     grid_points = create_grid(boundary, obstacles, grid_size)  
 
     # Create coverage path  
-    covering_path = create_coverage_path(grid_points, obstacles, grid_size)  
+    covering_path = create_coverage_path(grid_points, obstacles, boundary, grid_size)  
 
     # Plot the results
     plot_boundary_obstacles_path(origin_boundary, boundary, origin_obstacles, covering_path)
